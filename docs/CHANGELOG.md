@@ -6,6 +6,21 @@ This changelog covers the public release line beginning with `0.8.0` (2026-04-27
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-11-28
+
+### Added
+
+- **More true figures confirmed, never more called wrong.** A figure bound
+  to no country, or taken by an aside ("Because the dobra is pegged to the
+  euro and Portugal is the main supplier, inflation was 7.9%"), is also
+  tried against the country the answer opens on and names most, when the
+  figure's own clause names no country. Only an exact match counts.
+- Growth is read where it is named by a country or demonym ("Croatian
+  growth was 3.3%"), after an aside ("North Macedonia, which borders Greece
+  and Serbia, grew 2.9%"), or carried from the figure before it ("The
+  Ivorian economy expanded 7.2% ..., while Gabon managed 3.9%"). These
+  confirm only.
+
 ## [1.3.0] - 2026-11-28
 
 ### Changed
