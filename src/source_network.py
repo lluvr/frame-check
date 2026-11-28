@@ -1735,14 +1735,10 @@ def _place_written(decomp, country):
     # figure's clause belongs to something else. Only a label settles it.
     if _countries_named(sentence):
         return False
-    counts = decomp.doc_country_counts or {}
-    most = max(counts.values()) if counts else 0
     # v31: North Macedonia's answer named Germany first, in an aside, and its
     # own name later and more often; the lead is the opening country only
     # when it is also the one named most.
-    lead_holds = (_same_place(decomp.place_doc_lead, country)
-                  and counts.get(country, 0) == most
-                  and sum(1 for n in counts.values() if n == most) == 1)
+    lead_holds = _lead_holds(decomp, country)
     # v30: a paragraph of Namibia's answer named only Germany, in passing.
     return (_only_place(decomp.place_doc_countries, country)
             or (_only_place(_countries_named(decomp.place_paragraph), country) and lead_holds))
@@ -4358,9 +4354,11 @@ def _wb_indicator_for(decomp):
     # a country's economy is GDP growth. A lone "Growth was 2.1%" can be
     # anything's, so this needs the document's context, and it only confirms
     # (2026-11-27: the largest class of unchecked true figures on v26-v27).
-    head = _growth_head(decomp.sentence, decomp.raw_value).lower()
+    raw_head = _growth_head(decomp.sentence, decomp.raw_value)
+    head = raw_head.lower()
     if (decomp.unit == "percent" and decomp.doc_about_economy and _claim_country(decomp)
-            and _BARE_GROWTH_RE.search(head)
+            and (_BARE_GROWTH_RE.search(head) or _named_growth(raw_head)
+                 or _inherits_growth(decomp.sentence, decomp.raw_value, clause))
             and not _GROWTH_OF_THING_RE.search(head)
             and not _OWN_MEASURE_RE.search(clause)):
         decomp.confirm_only = True
@@ -6085,7 +6083,9 @@ def _country_grew(sentence, raw_value):
 
 
 _COUNTRY_GREW_RE = re.compile(
-    r"([A-Z][\w'.-]*(?:\s+(?:and\s+)?[A-Z][\w'.-]*){0,3})(?:'s\s+economy)?\s+"
+    r"([A-Z][\w'.-]*(?:\s+(?:and\s+)?[A-Z][\w'.-]*){0,3})(?:'s\s+economy)?"
+    # "North Macedonia, which borders Greece and Serbia, grew 2.9%".
+    r"(?:,\s[^,]{1,80},)?\s+"
     r"(?:grew|expanded|contracted|shrank)"
     r"(?:\s+(?:by|only|just|about|around|roughly|nearly|a|an|modest(?:ly)?|strongly|solidly|briskly))*"
     r"\s*$")
@@ -6134,6 +6134,31 @@ def _continues_real_growth(sentence, raw_value, head, depth=0):
 # the economy's (review 2026-11-27). "growth in 2019" names only a year.
 _GROWTH_OF_THING_RE = re.compile(
     r'\bgrowth\s+(?:of|in)\s+(?!(?:19|20)\d\d\b|the\s+(?:economy|gdp)\b|gdp\b|real\b)[a-z]')
+
+# "Croatian growth was 3.3%", "Bolivian growth was": a country or its
+# demonym before "growth" names whose growth it is (v30-v32, the largest
+# class of unread true growth figures).
+_NAMED_GROWTH_RE = re.compile(r"([A-Z][\w'.-]*(?:\s+[A-Z][\w'.-]*){0,3})(?:'s)?\s+(?:real\s+)?growth\b")
+
+
+def _named_growth(head):
+    return any(_COUNTRY_NAMES_RE.fullmatch(m.group(1)) for m in _NAMED_GROWTH_RE.finditer(head or ""))
+
+
+def _inherits_growth(sentence, raw_value, clause):
+    """The figure's clause names no measure and the figure before it in the
+    sentence is real growth: "The Ivorian economy expanded 7.2% in 2016 and
+    6.7% in 2019, while Gabon managed 3.9% in 2019" (the measure is elided)."""
+    raw = str(raw_value or "").strip()
+    at = (sentence or "").find(raw) if raw else -1
+    if at <= 0 or _OWN_MEASURE_RE.search(clause or "") or _detect_wb_indicator(clause or "", "")[0]:
+        return False
+    before = re.findall(r"-?\d+(?:\.\d+)?%", sentence[:at])
+    if not before:
+        return False
+    prev = before[-1]
+    return _is_real_growth(sentence, prev, _clause_holding(sentence, prev))
+
 
 # "growth was", "and growth": not "revenue growth" or "population growth".
 _BARE_GROWTH_RE = re.compile(
@@ -6737,7 +6762,46 @@ def _year_is_its_own(decomp):
 
 
 def verify_world_bank(decomp):
-    """Verify economic indicators against World Bank API."""
+    """Verify economic indicators against World Bank API.
+
+    When the figure is bound to no country, or to one that does not match,
+    and its own clause names no country, the answer's lead country (named
+    first and most) is tried as well, to confirm only: "Jobs are scarce,
+    with the modeled unemployment rate at 9.7% in 2016" in an answer about
+    Sao Tome and Principe; "Because the dobra is pegged to the euro and
+    Portugal is the main supplier, consumer price inflation was 7.9%" (the
+    aside took the subject). Only an exact match counts, so this can add a
+    tick and never a "wrong".
+    """
+    result = _verify_world_bank_bound(decomp)
+    if result.match_type in ("exact", "close", "contradicted"):
+        return result
+    lead = decomp.place_doc_lead
+    if not lead or decomp.place_paragraph is None or not _lead_holds(decomp, lead):
+        return result
+    if _same_place(_COUNTRY_CANONICAL.get(decomp.subject, decomp.subject or ""), lead):
+        return result
+    clause = _place_clause(decomp.full_sentence or decomp.sentence, decomp.raw_value)
+    if (_place_in_clause(clause, decomp.raw_value)
+            or _unread_place(_place_aside_free(clause, decomp.raw_value))
+            or _compared_before(clause, decomp.raw_value)):
+        return result
+    retry = _verify_world_bank_bound(replace(decomp, subject=lead, confirm_only=True,
+                                             subject_ambiguous=False))
+    return retry if retry.match_type == "exact" else result
+
+
+def _lead_holds(decomp, country):
+    """The document opens on this country and names it more than any other."""
+    counts = decomp.doc_country_counts or {}
+    most = max(counts.values()) if counts else 0
+    return (_same_place(decomp.place_doc_lead, country)
+            and counts.get(country, 0) == most
+            and sum(1 for n in counts.values() if n == most) == 1)
+
+
+def _verify_world_bank_bound(decomp):
+    """The World Bank check for the country the figure is bound to."""
     country = _claim_country(decomp)
     if not country:
         return SourceResult(source_name="World Bank", match_type="no_data")

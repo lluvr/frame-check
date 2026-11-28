@@ -3397,3 +3397,38 @@ def test_review_shapes_do_not_settle_a_place():
         d.raw_value = raw
         d.place_doc_countries = frozenset({"Peru"})
         assert sn._place_written(d, "Peru"), sentence
+
+
+def test_a_figure_bound_to_no_country_is_tried_on_the_answers_lead(monkeypatch):
+    import source_network as sn
+    seen = []
+
+    def bound(d):
+        seen.append((d.subject, d.confirm_only))
+        hit = d.subject == "Sao Tome and Principe"
+        return sn.SourceResult(source_name="World Bank", match_type="exact" if hit else "no_data")
+    monkeypatch.setattr(sn, "_verify_world_bank_bound", bound)
+    sentence = "Jobs are scarce, with the modeled unemployment rate at 9.7% in 2016."
+    d = _placed(sentence, sentence)
+    d.subject, d.raw_value = "Jobs", "9.7%"
+    d.place_doc_lead = "Sao Tome and Principe"
+    d.doc_country_counts = {"Sao Tome and Principe": 3, "Portugal": 1}
+    assert sn.verify_world_bank(d).match_type == "exact"
+    assert seen[-1] == ("Sao Tome and Principe", True)  # confirm only
+    # A clause that names another country is not retried.
+    other = _placed("Portugal's unemployment rate was 9.7% in 2016.", "p")
+    other.subject, other.raw_value = "Portugal", "9.7%"
+    other.place_doc_lead = "Sao Tome and Principe"
+    other.doc_country_counts = {"Sao Tome and Principe": 3, "Portugal": 1}
+    assert sn.verify_world_bank(other).match_type == "no_data"
+
+
+def test_growth_named_by_a_country_an_aside_or_the_figure_before():
+    import source_network as sn
+    assert sn._named_growth(sn._growth_head("Croatian growth was 3.3% in 2019.", "3.3%"))
+    assert not sn._named_growth(sn._growth_head("Revenue growth was 3.3% in 2019.", "3.3%"))
+    assert sn._country_grew("North Macedonia, which borders Greece and Serbia, grew 2.9% in 2018.", "2.9%")
+    s = "The Ivorian economy expanded 7.2% in 2016 and 6.7% in 2019, while Gabon managed 3.9% in 2019."
+    assert sn._inherits_growth(s, "3.9%", sn._clause_holding(s, "3.9%"))
+    s = "Inflation was 7.2% in 2016, while Gabon managed 3.9% in 2019."
+    assert not sn._inherits_growth(s, "3.9%", sn._clause_holding(s, "3.9%"))
